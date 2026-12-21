@@ -287,7 +287,7 @@ returns text language sql immutable as $$
 $$;
 
 create or replace function public.admin_reset_code(p_student uuid)
-returns jsonb language plpgsql security definer set search_path = public as $$
+returns jsonb language plpgsql security definer set search_path = public, auth, extensions as $$
 declare newcode text; uid uuid; em text;
 begin
   if not public.is_manager() then raise exception 'not allowed'; end if;
