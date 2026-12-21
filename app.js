@@ -3,7 +3,7 @@
   'use strict';
   var C = {
     school: {}, levels: [], subjects: [], terms: [],
-    lessons: {}, lessons2: {}, lessons3: {}, hymns: [], bodies: {},
+    lessons: {}, lessons2: {}, lessons3: {}, sets: {}, shared: {}, hymns: [], bodies: {},
     quiz: { title: '', seconds: 30, questions: [] },
     game: { title: '', rounds: [] }
   };
@@ -17,8 +17,9 @@
   function pad(n) { return (n < 10 ? '0' : '') + n; }
   function clock(s) { s = Math.max(0, Math.round(s || 0)); return d(Math.floor(s / 60)) + ':' + d(pad(s % 60)); }
 
-  /* ---------------- supabase client, session, content, progress ---------------- */
-  var sb = window.supabase.createClient(window.NK_CONFIG.url, window.NK_CONFIG.anonKey);
+  /* ---------------- البيانات والجلسة والتقدّم — كله محلي، مفيش أي سيرفر ---------------- */
+  var DATA = window.NK_DATA || { levels: [], subjects: [], terms: [], lessons: [], hymns: [], hymn_rows: [], extras: [], students: [], staff: [] };
+  var SESSION_KEY = 'nk_session_v2', PROG_KEY = 'nk_progress_v1', COVER_KEY = 'nk_covered_v1', ADMIN_KEY = 'nk_admin_v1';
   var ROLE = { student: 'طالب', servant: 'خادم', manager: 'مدير' };
   var AUTH = null, READY = false;
   var loginMode = 'code', loginErr = '', loginCode = '', loginEmail = '';
@@ -57,7 +58,7 @@
   function doneCount() { return C.hymns.filter(function (h) { return S.done[h.id]; }).length; }
   function hymnById(id) { for (var i = 0; i < C.hymns.length; i++) if (C.hymns[i].id === id) return C.hymns[i]; return null; }
 
-  /* ---------------- content: read from the database after sign-in ---------------- */
+  /* ---------------- content: from the bundled data, no network ---------------- */
   function groupLessons(rows) {
     var out = {};
     rows.forEach(function (l) {
@@ -75,38 +76,36 @@
     });
     return out;
   }
-  async function loadContent() {
-    var res = await Promise.all([
-      sb.from('levels').select('id,name,sub').order('position'),
-      sb.from('subjects').select('id,name,descr,icon,kind,is_sample').order('position'),
-      sb.from('terms').select('id,name').order('position'),
-      sb.from('lessons').select('id,level,subject,term,title,page,sub_note,body,position').order('position'),
-      sb.from('hymns').select('id,level,term,name,dur,secs,page,audio,position').order('position'),
-      sb.from('hymn_rows').select('hymn_id,position,arabic,coptic_translit,coptic').order('position'),
-      sb.from('extras').select('key,data')
-    ]);
-    for (var i = 0; i < res.length; i++) { if (res[i].error) throw res[i].error; }
-    var lv = res[0].data, sbj = res[1].data, trm = res[2].data, les = res[3].data, hym = res[4].data, rows = res[5].data, ex = res[6].data;
-    function extra(k) { for (var i = 0; i < ex.length; i++) if (ex[i].key === k) return ex[i].data; return null; }
+  function byPos(a, b) { return (a.position || 0) - (b.position || 0); }
+  function buildContent() {
+    var ex = DATA.extras || [];
+    function extra(k) { for (var i = 0; i < ex.length; i++) if (ex[i].key === k && ex[i].published !== false) return ex[i].data; return null; }
     C.school = extra('school') || SCHOOL_FALLBACK;
     C.quiz = extra('quiz') || { title: '', seconds: 30, questions: [] };
     C.game = extra('game') || { title: '', rounds: [] };
-    levels = lv.map(function (l) { return { id: l.id, name: l.name, sub: l.sub }; });
-    subjects = sbj.map(function (s) { return { id: s.id, name: s.name, desc: s.descr, icon: s.icon, kind: s.kind, sample: s.is_sample }; });
-    terms = trm.map(function (t) { return { id: t.id, name: t.name }; });
+    levels = DATA.levels.slice().sort(byPos).map(function (l) { return { id: l.id, name: l.name, sub: l.sub }; });
+    subjects = DATA.subjects.slice().sort(byPos).map(function (s) { return { id: s.id, name: s.name, desc: s.descr, icon: s.icon, kind: s.kind, sample: s.is_sample }; });
+    terms = DATA.terms.slice().sort(byPos).map(function (t) { return { id: t.id, name: t.name }; });
     C.levels = levels; C.subjects = subjects; C.terms = terms;
-    ALL_LESSONS = les; ALL_HYMNS = hym;
-    var byLevel = { l1: [], l2: [], l3: [], shared: [] };
-    les.forEach(function (l) { var k = l.level === null ? 'shared' : l.level; (byLevel[k] = byLevel[k] || []).push(l); });
-    C.lessons = mergeSets(groupLessons(byLevel.shared), groupLessons(byLevel.l1));
-    C.lessons2 = groupLessons(byLevel.l2);
-    C.lessons3 = groupLessons(byLevel.l3);
-    C.bodies = {};
-    C.hymns = hym.map(function (h) {
-      C.bodies[h.id] = { ar: [], tr: [], cop: [] };
-      return { id: h.id, level: h.level, term: h.term, name: h.name, dur: h.dur, secs: h.secs, pg: h.page, audio: h.audio, body: h.id };
+    ALL_LESSONS = DATA.lessons.filter(function (l) { return l.published !== false; }).slice().sort(byPos);
+    ALL_HYMNS = DATA.hymns.filter(function (h) { return h.published !== false; }).slice().sort(byPos);
+    var shared = [], per = {};
+    ALL_LESSONS.forEach(function (l) {
+      if (l.level === null || l.level === undefined) shared.push(l);
+      else (per[l.level] = per[l.level] || []).push(l);
     });
-    rows.forEach(function (r) {
+    C.shared = groupLessons(shared);
+    C.sets = {};
+    for (var lv in per) C.sets[lv] = groupLessons(per[lv]);
+    C.lessons = mergeSets(C.shared, C.sets.l1 || {});
+    C.lessons2 = C.sets.l2 || {};
+    C.lessons3 = C.sets.l3 || {};
+    C.bodies = {};
+    C.hymns = ALL_HYMNS.map(function (h) {
+      C.bodies[h.id] = { ar: [], tr: [], cop: [] };
+      return { id: h.id, level: h.level || 'l1', term: h.term, name: h.name, dur: h.dur, secs: h.secs, pg: h.page, audio: h.audio, body: h.id };
+    });
+    (DATA.hymn_rows || []).slice().sort(function (a, b) { return (a.position || 0) - (b.position || 0); }).forEach(function (r) {
       var b = C.bodies[r.hymn_id];
       if (!b) return;
       b.ar.push(r.arabic || '');
@@ -115,46 +114,63 @@
     });
   }
 
-  /* ---------------- progress (the student's own rows only) ---------------- */
-  async function loadProgress() {
-    var r = await sb.from('progress').select('kind,item_id,done,points');
+  /* ---------------- progress (على الجهاز، لكل طالب لوحده) ---------------- */
+  function progressAll() { return readJSON(PROG_KEY, {}); }
+  function progressOf(id) { var all = progressAll(); return all[id] || {}; }
+  function progressSave(id, mine) { var all = progressAll(); all[id] = mine; writeJSON(PROG_KEY, all); }
+  function loadProgress() {
     S.done = {}; S.points = 0;
-    (r.data || []).forEach(function (p) {
-      if (p.done && p.kind !== 'quiz' && p.kind !== 'game') S.done[p.item_id] = true;
-      S.points += (p.points || 0);
-    });
+    if (!AUTH || AUTH.role !== 'student') return;
+    var mine = progressOf(AUTH.id);
+    for (var k in mine) {
+      if (k.charAt(0) === '@') { if (k === '@extra') S.points += (mine[k] || 0); continue; }
+      if (mine[k]) { S.done[k] = true; S.points += (mine[k] || 0); }
+    }
   }
-  async function markDone(kind, itemId, pts) {
+  function markDone(kind, itemId, pts) {
     if (!AUTH || AUTH.role !== 'student') return false;
     if (S.done[itemId]) return false;
+    var mine = progressOf(AUTH.id);
+    mine[itemId] = pts; mine['@at'] = new Date().toISOString();
+    progressSave(AUTH.id, mine);
     S.done[itemId] = true; S.points += pts;
-    var r = await sb.from('progress').upsert({ student_id: AUTH.id, kind: kind, item_id: itemId, done: true, points: pts }, { onConflict: 'student_id,kind,item_id' });
-    if (r.error) { S.done[itemId] = false; S.points -= pts; toast('مش قادر يسجّل — جرّب تاني'); return false; }
     return true;
   }
-  async function addSessionPoints(kind, pts) {
+  function addSessionPoints(kind, pts) {
     if (!AUTH || AUTH.role !== 'student' || !pts) return;
+    var mine = progressOf(AUTH.id);
+    mine['@extra'] = (mine['@extra'] || 0) + pts;
+    mine['@at'] = new Date().toISOString();
+    progressSave(AUTH.id, mine);
     S.points += pts;
-    var cur = await sb.from('progress').select('points').eq('student_id', AUTH.id).eq('kind', kind).eq('item_id', 'total').maybeSingle();
-    var total = ((cur.data && cur.data.points) || 0) + pts;
-    await sb.from('progress').upsert({ student_id: AUTH.id, kind: kind, item_id: 'total', done: true, points: total }, { onConflict: 'student_id,kind,item_id' });
   }
 
   /* ---------------- staff data ---------------- */
-  async function loadServantData() {
-    var st = await sb.from('students').select('id,name,level');
-    var pr = await sb.from('progress').select('student_id,item_id,points,updated_at');
-    var cv = await sb.from('covered').select('lesson_id,servant_name,covered_at');
-    STAFF.students = st.data || [];
-    STAFF.progress = pr.data || [];
-    STAFF.covered = {};
-    (cv.data || []).forEach(function (c) { STAFF.covered[c.lesson_id] = { by: c.servant_name, at: (c.covered_at || '').slice(0, 10) }; });
+  function loadServantData() {
+    var lvl = AUTH && AUTH.level ? AUTH.level : null;
+    STAFF.students = DATA.students.filter(function (s) { return !lvl || s.level === lvl; })
+      .map(function (s) { return { id: s.id, name: s.name, level: s.level }; });
+    STAFF.progress = [];
+    var all = progressAll();
+    for (var sid in all) {
+      var m = all[sid] || {};
+      for (var k in m) {
+        if (k.charAt(0) === '@') continue;
+        STAFF.progress.push({ student_id: sid, item_id: k, points: m[k], updated_at: m['@at'] || null });
+      }
+    }
+    STAFF.covered = readJSON(COVER_KEY, {});
   }
-  async function loadAdminData() {
-    var sv = await sb.from('servants').select('id,name,email,level');
-    var st = await sb.rpc('admin_list_students');
-    STAFF.servants = sv.data || [];
-    STAFF.adminStudents = (st.data || []);
+  function adminOverrides() { return readJSON(ADMIN_KEY, { servants: [], removed: [], codes: {} }); }
+  function adminSave(o) { writeJSON(ADMIN_KEY, o); }
+  function loadAdminData() {
+    var ov = adminOverrides();
+    STAFF.servants = DATA.staff.filter(function (s) { return s.role === 'servant' && (ov.removed || []).indexOf(s.id) < 0; })
+      .map(function (s) { return { id: s.id, name: s.name, email: s.email, level: s.level }; })
+      .concat((ov.servants || []).map(function (s) { return { id: s.id, name: s.name, email: s.email, level: s.level }; }));
+    STAFF.adminStudents = DATA.students.map(function (s) {
+      return { id: s.id, name: s.name, level: s.level, code: (ov.codes || {})[s.id] || s.code };
+    });
   }
   function levelTotals(lv) {
     var n = 0;
@@ -234,26 +250,22 @@
 
   function subjectById(id) { for (var i = 0; i < subjects.length; i++) if (subjects[i].id === id) return subjects[i]; return null; }
   function termName(id) { for (var i = 0; i < terms.length; i++) if (terms[i].id === id) return terms[i].name; return ''; }
-  // Level 1 lives in C.lessons; level 2 in C.lessons2; level 3 in C.lessons3.
-  // Any other level has no lesson data yet, so it must show an empty under-preparation
-  // state rather than borrowing another level's lessons. Only the sample subject
-  // (الأجبية) may reuse the shared sample lessons at any level.
-  function lvSet(lv) {
-    if (lv === 'l1') return null; // null means level 1 / shared
-    if (lv === 'l2') return C.lessons2 || {};
-    if (lv === 'l3') return C.lessons3 || {};
-    return {}; // levels 4-9 have no content yet: never borrow another level's lessons
-  }
-  function levelHasContent() { return S.level === 'l1' || !!lvSet(S.level); }
+  // كل مستوى ليه دروسه في C.sets[المستوى]. المستويات اللي لسه ملهاش محتوى بتظهر
+  // "قيد الإعداد" ومبتستعيرش دروس مستوى تاني. مادة النموذج (الأجبية) بس هي اللي
+  // بتاخد الدروس المشتركة في أي مستوى.
   function lessonsOf(subId, term) {
-    var set = lvSet(S.level);
-    var sub = null; for (var i = 0; i < subjects.length; i++) if (subjects[i].id === subId) sub = subjects[i];
+    var sub = subjectById(subId);
     var sample = !!(sub && sub.sample);
-    var g = (set && set[subId]) ? set[subId] : ((set === null || sample) ? C.lessons[subId] : null);
+    var set = C.sets[S.level] || null;
+    var g = null;
+    if (set && set[subId]) g = set[subId];
+    else if (sample) g = C.shared[subId] || null;
+    else if (S.level === 'l1') g = C.lessons[subId] || null;
     if (!g) return []; return g[term] || [];
   }
   function findLesson(id) {
-    var sets = [C.lessons]; if (C.lessons2) sets.push(C.lessons2); if (C.lessons3) sets.push(C.lessons3);
+    var sets = [C.lessons];
+    for (var k in C.sets) if (k !== 'l1' && C.sets[k]) sets.push(C.sets[k]);
     for (var si = 0; si < sets.length; si++) {
       var set = sets[si];
       for (var s in set) for (var t in set[s]) {
@@ -508,7 +520,7 @@
       if (+opts[i].getAttribute('data-opt') === q.answer) opts[i].classList.add('correct');
       else if (+opts[i].getAttribute('data-opt') === idx) opts[i].classList.add('wrong');
     }
-    if (idx === q.answer) { Q.score++; S.points += 2; save(); var sc = app.querySelector('[data-score]'); if (sc) sc.textContent = d(Q.score); }
+    if (idx === q.answer) { Q.score++; addSessionPoints('quiz', 2); var sc = app.querySelector('[data-score]'); if (sc) sc.textContent = d(Q.score); }
     setTimeout(function () {
       Q.i++;
       if (Q.i >= C.quiz.questions.length) return quizDone();
@@ -566,7 +578,7 @@
       if (+opts[i].getAttribute('data-gopt') === r.answer) opts[i].classList.add('correct');
       else if (+opts[i].getAttribute('data-gopt') === idx) opts[i].classList.add('wrong');
     }
-    if (idx === r.answer) { G.score++; S.points += 4; save(); }
+    if (idx === r.answer) { G.score++; addSessionPoints('game', 4); }
     setTimeout(function () {
       G.i++; G.locked = false;
       if (G.i >= C.game.rounds.length) return gameDone();
@@ -619,7 +631,7 @@
       (loginMode === 'code' ? codeForm : staffForm) +
       (loginErr ? '<p class="err" role="alert">' + esc(loginErr) + '</p>' : '') +
       '</div>' +
-      '<p class="demo-note">الدروس والترانيم بتتحمّل من قاعدة بيانات المدرسة بعد الدخول — مش من الموقع نفسه.</p>' +
+      '<p class="demo-note">الدروس والترانيم جوّه التطبيق نفسه — بيشتغل من غير نت بعد أول فتح.</p>' +
       '</div>';
   }
   /* ---------------- servant ---------------- */
@@ -657,6 +669,7 @@
     return topbar('عرض الخادم', '', { hidePoints: true }) +
       '<div class="wrap">' +
       '<p class="note" style="margin:2px 0 12px">' + esc(lv.name) + ' — ' + esc(AUTH ? AUTH.name : '') + '</p>' +
+      '<p class="note" style="margin:0 0 12px">التقدّم بيتسجّل على جهاز كل طالب، فاللي هنا هو اللي اتسجّل على الجهاز ده.</p>' +
       '<div class="summary">' +
       '<div class="stat"><b>' + d(st.length) + '</b><span>طالب</span></div>' +
       '<div class="stat"><b>' + d(full) + '</b><span>خلّصوا المنهج</span></div>' +
@@ -706,7 +719,7 @@
       '<button class="btn btn-primary" data-addsv>إضافة</button></div>' +
       '<div class="sec-title"><h3>الطلبة وأكوادهم</h3><span>' + d(st.length) + '</span></div>' +
       '<div class="hymns">' + stRows + '</div>' +
-      '<p class="note" style="text-align:center;margin-top:16px">كل التغييرات هنا بتتحفظ في قاعدة البيانات على السيرفر.</p>' +
+      '<p class="note" style="text-align:center;margin-top:16px">التعديلات هنا بتتحفظ على الجهاز ده.</p>' +
       '</div>';
   }
   /* ---------------- router ---------------- */
@@ -841,39 +854,74 @@
     }
   });
 
-  /* ---------------- auth + admin actions ---------------- */
-  function setBusy(on) {
-    var b = app.querySelector('[data-login]');
-    if (b) { b.disabled = !!on; if (on) b.textContent = 'لحظة…'; }
+  /* ---------------- auth + admin actions (محلي) ---------------- */
+  function allStaff() {
+    var ov = adminOverrides();
+    var base = DATA.staff.filter(function (s) { return (ov.removed || []).indexOf(s.id) < 0; });
+    return base.concat(ov.servants || []);
   }
-
-  async function afterSignIn() {
-    var w = await sb.rpc('whoami');
-    if (w.error || !w.data) {
-      await sb.auth.signOut();
-      AUTH = null; READY = false;
-      loginErr = 'الحساب ده مش متسجّل في المدرسة.';
-      render();
-      return;
+  function findStudent(code) {
+    var ov = adminOverrides();
+    var n = normCode(code);
+    for (var i = 0; i < DATA.students.length; i++) {
+      var c = (ov.codes || {})[DATA.students[i].id] || DATA.students[i].code;
+      if (normCode(c) === n) return DATA.students[i];
     }
-    AUTH = { role: w.data.role, id: w.data.id, name: w.data.name, level: w.data.level || null };
+    return null;
+  }
+  async function sha256Hex(str) {
+    var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+    return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+  async function checkStaff(email, pass) {
+    var e = String(email || '').trim().toLowerCase();
+    var list = allStaff();
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].email || '').toLowerCase() !== e) continue;
+      if (!list[i].salt || !list[i].hash) return null;
+      var h = await sha256Hex(list[i].salt + ':' + pass);
+      return h === list[i].hash ? list[i] : null;
+    }
+    return null;
+  }
+  function sessionRecord(sess) {
+    if (!sess || !sess.role || !sess.id) return null;
+    if (sess.role === 'student') {
+      for (var i = 0; i < DATA.students.length; i++) {
+        if (DATA.students[i].id === sess.id) return { role: 'student', id: DATA.students[i].id, name: DATA.students[i].name, level: DATA.students[i].level };
+      }
+      return null;
+    }
+    var stf = allStaff();
+    for (var j = 0; j < stf.length; j++) {
+      if (stf[j].id === sess.id) return { role: stf[j].role, id: stf[j].id, name: stf[j].name, level: stf[j].level };
+    }
+    return null;
+  }
+  function afterSignIn(rec) {
+    AUTH = { role: rec.role, id: rec.id, name: rec.name, level: rec.level || null };
     loginErr = ''; loginCode = ''; loginEmail = '';
     app.innerHTML = screenLoading('بنجهّز محتوى ' + AUTH.name + '…');
     try {
-      await loadContent();
-      if (AUTH.role === 'student') { await loadProgress(); }
-      else if (AUTH.role === 'servant') { await loadServantData(); }
-      else { await loadAdminData(); }
+      buildContent();
+      if (AUTH.role === 'student') loadProgress();
+      else if (AUTH.role === 'servant') loadServantData();
+      else loadAdminData();
     } catch (e) {
       loginErr = 'في مشكلة في تحميل المحتوى — جرّب تاني.';
-      await sb.auth.signOut();
       AUTH = null; READY = false; render(); return;
     }
+    writeJSON(SESSION_KEY, { role: AUTH.role, id: AUTH.id });
     loadState();
     if (AUTH.level) S.level = AUTH.level;
     READY = true;
     if (location.hash === '#/login' || !location.hash) location.hash = homeFor();
     render();
+  }
+
+  function setBusy(on) {
+    var b = app.querySelector('[data-login]');
+    if (b) { b.disabled = !!on; if (on) b.textContent = 'لحظة…'; }
   }
 
   async function doLogin(mode) {
@@ -887,22 +935,22 @@
         loginErr = cv.trim() ? 'الكود ده مش مظبوط. راجع الكود مع الخادم.' : 'اكتب كود الطالب الأول.';
         setBusy(false); render(); return;
       }
-      var r = await sb.auth.signInWithPassword({ email: codeEmail(cv), password: codePassword(cv) });
-      if (r.error) { loginErr = 'الكود ده مش معروف. راجع الكود مع الخادم.'; setBusy(false); render(); return; }
-      await afterSignIn();
+      var stu = findStudent(cv);
+      if (!stu) { loginErr = 'الكود ده مش معروف. راجع الكود مع الخادم.'; setBusy(false); render(); return; }
+      afterSignIn({ role: 'student', id: stu.id, name: stu.name, level: stu.level });
       return;
     }
     var ev = (document.getElementById('f-email') || {}).value || '';
     var pv = (document.getElementById('f-pass') || {}).value || '';
     loginEmail = ev;
     if (!ev.trim() || !pv) { loginErr = 'اكتب البريد وكلمة السر.'; setBusy(false); render(); return; }
-    var r2 = await sb.auth.signInWithPassword({ email: ev.trim(), password: pv });
-    if (r2.error) { loginErr = 'البريد أو كلمة السر مش مظبوطين.'; setBusy(false); render(); return; }
-    await afterSignIn();
+    var who = await checkStaff(ev, pv);
+    if (!who) { loginErr = 'البريد أو كلمة السر مش مظبوطين.'; setBusy(false); render(); return; }
+    afterSignIn({ role: who.role, id: who.id, name: who.name, level: who.level });
   }
 
-  async function signOut() {
-    await sb.auth.signOut();
+  function signOut() {
+    try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
     AUTH = null; READY = false; S.done = {}; S.points = 0;
     STAFF = { students: [], progress: [], covered: {}, servants: [], adminStudents: [] };
     loginErr = ''; loginCode = ''; loginEmail = '';
@@ -916,19 +964,31 @@
     var lv = (document.getElementById('f-svlevel') || {}).value || 'l1';
     if (!n.trim() || !em.trim() || !pw.trim()) { toast('اكمل الاسم والبريد وكلمة السر'); return; }
     if (pw.length < 6) { toast('كلمة السر ٦ حروف على الأقل'); return; }
-    var r = await sb.rpc('admin_add_servant', { p_name: n.trim(), p_email: em.trim(), p_level: lv, p_password: pw });
-    if (r.error) { toast('مش قادر يضيف الخادم: ' + (r.error.message || '')); return; }
-    await loadAdminData(); render(); toast('اتضاف خادم على ' + levelById(lv).name);
+    var email = em.trim().toLowerCase();
+    if (allStaff().some(function (s) { return String(s.email || '').toLowerCase() === email; })) { toast('البريد ده مستخدم بالفعل'); return; }
+    var salt = Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(8)), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    var hash = await sha256Hex(salt + ':' + pw);
+    var ov = adminOverrides();
+    ov.servants = ov.servants || [];
+    ov.servants.push({ id: 'local-' + Date.now().toString(36), role: 'servant', name: n.trim(), email: email, level: lv, salt: salt, hash: hash });
+    adminSave(ov);
+    loadAdminData(); render(); toast('اتضاف خادم على ' + levelById(lv).name);
   }
-  async function removeServant(id) {
-    var r = await sb.rpc('admin_remove_servant', { p_id: id });
-    if (r.error) { toast('مش قادر يشيله'); return; }
-    await loadAdminData(); render(); toast('اتشال من الخدام');
+  function removeServant(id) {
+    var ov = adminOverrides();
+    ov.removed = ov.removed || [];
+    if (id.indexOf('local-') === 0) ov.servants = (ov.servants || []).filter(function (s) { return s.id !== id; });
+    else if (ov.removed.indexOf(id) < 0) ov.removed.push(id);
+    adminSave(ov);
+    loadAdminData(); render(); toast('اتشال من الخدام');
   }
-  async function resetCode(id) {
-    var r = await sb.rpc('admin_reset_code', { p_student: id });
-    if (r.error || !r.data) { toast('مش قادر يجدد الكود'); return; }
-    await loadAdminData(); render(); toast('الكود الجديد: ' + r.data.code);
+  function resetCode(id) {
+    var ov = adminOverrides();
+    ov.codes = ov.codes || {};
+    var code = 'NK-' + String(Math.floor(1000 + Math.random() * 9000));
+    ov.codes[id] = code;
+    adminSave(ov);
+    loadAdminData(); render(); toast('الكود الجديد: ' + code);
   }
 
   document.addEventListener('click', async function (e) {
@@ -939,13 +999,11 @@
     if (el.hasAttribute('data-logout')) { await signOut(); return; }
     if (el.hasAttribute('data-cover')) {
       var cid = el.getAttribute('data-cover');
-      if (STAFF.covered[cid]) {
-        var dr = await sb.from('covered').delete().eq('lesson_id', cid);
-        if (!dr.error) delete STAFF.covered[cid];
-      } else {
-        var ir = await sb.from('covered').upsert({ lesson_id: cid, servant_id: AUTH.id, servant_name: AUTH.name, covered_at: new Date().toISOString() }, { onConflict: 'lesson_id' });
-        if (!ir.error) STAFF.covered[cid] = { by: AUTH.name, at: new Date().toISOString().slice(0, 10) };
-      }
+      var cov = readJSON(COVER_KEY, {});
+      if (cov[cid]) delete cov[cid];
+      else cov[cid] = { by: AUTH.name, at: new Date().toISOString().slice(0, 10) };
+      writeJSON(COVER_KEY, cov);
+      STAFF.covered = cov;
       render(); return;
     }
     if (el.hasAttribute('data-rmsv')) { await removeServant(el.getAttribute('data-rmsv')); return; }
@@ -969,15 +1027,9 @@
     if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
       navigator.serviceWorker.register('sw.js').catch(function () {});
     }
-    /* A saved session is checked in the background, and the check can never
-       hold the login screen hostage if the backend is slow or unreachable. */
-    try {
-      var sess = await Promise.race([
-        sb.auth.getSession(),
-        new Promise(function (resolve) { setTimeout(function () { resolve(null); }, 4000); })
-      ]);
-      if (sess && sess.data && sess.data.session) { await afterSignIn(); }
-    } catch (e) {}
+    /* الجلسة محفوظة على الجهاز — الدخول بيفضل مفتوح لحد ما يخرج. */
+    var rec = sessionRecord(readJSON(SESSION_KEY, null));
+    if (rec) afterSignIn(rec);
   })();
-  window.NK = { go: function (h) { location.hash = h; }, state: S, view: view, render: render, startQuiz: startQuiz, startGame: startGame, sb: sb, auth: function () { return AUTH; } };
+  window.NK = { go: function (h) { location.hash = h; }, state: S, view: view, render: render, startQuiz: startQuiz, startGame: startGame, auth: function () { return AUTH; } };
 })();

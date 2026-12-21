@@ -1,8 +1,8 @@
-/* ني خوروس — تخزين واجهة التطبيق فقط. المحتوى بييجي من قاعدة البيانات بعد الدخول
-   وبيتحمّل من الشبكة كل مرة، مش بيتخزن هنا. */
-var CACHE = 'nikhoros-v15';
+/* ني خوروس — تخزين واجهة التطبيق والمنهج. المنهج بقى جوّه التطبيق (data.js)،
+   فالتطبيق بيفتح ويشتغل من غير نت بعد أول فتح. */
+var CACHE = 'nikhoros-v16';
 var FILES = [
-  './', 'index.html', 'styles.css', 'fonts.css', 'app.js', 'config.js', 'vendor/supabase.js', 'manifest.json',
+  './', 'index.html', 'styles.css', 'fonts.css', 'data.js', 'app.js', 'manifest.json',
   'icons/icon-192.png', 'icons/icon-512.png',
   'audio/placeholder-1.mp3', 'audio/placeholder-2.mp3', 'audio/placeholder-3.mp3'
 ];
