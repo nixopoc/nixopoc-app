@@ -964,15 +964,20 @@
   window.addEventListener('hashchange', render);
   (async function boot() {
     loadState();
-    try {
-      var sess = await sb.auth.getSession();
-      if (sess.data && sess.data.session) { await afterSignIn(); return; }
-    } catch (e) {}
     READY = false;
     render();
     if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
       navigator.serviceWorker.register('sw.js').catch(function () {});
     }
+    /* A saved session is checked in the background, and the check can never
+       hold the login screen hostage if the backend is slow or unreachable. */
+    try {
+      var sess = await Promise.race([
+        sb.auth.getSession(),
+        new Promise(function (resolve) { setTimeout(function () { resolve(null); }, 4000); })
+      ]);
+      if (sess && sess.data && sess.data.session) { await afterSignIn(); }
+    } catch (e) {}
   })();
   window.NK = { go: function (h) { location.hash = h; }, state: S, view: view, render: render, startQuiz: startQuiz, startGame: startGame, sb: sb, auth: function () { return AUTH; } };
 })();
