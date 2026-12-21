@@ -1,0 +1,21 @@
+name: keepalive
+
+# Supabase free projects pause after a week without database activity.
+# This hits the project's ping() function three times a week.
+on:
+  schedule:
+    - cron: '0 6 * * 1,3,5'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping the database
+        run: |
+          code=$(curl -sS -o /tmp/ping.out -w '%{http_code}' -X POST \
+            "https://puomdrvxxkbumlnlcebq.supabase.co/rest/v1/rpc/ping" \
+            -H "apikey: sb_publishable_DOV2GCOVp3f46Yb5R8S3VQ_0VMfNczK" \
+            -H "Content-Type: application/json" -d '{}')
+          echo "HTTP $code"; cat /tmp/ping.out
+          test "$code" = "200"
